@@ -128,7 +128,13 @@ func (p *Proxy) markCredentialFailure(up *config.Upstream, key, model string, fr
 	}
 	delay := min(time.Minute, 15*time.Second*time.Duration(1<<min(rest.strikes, 3)))
 	if advertised, ok := providerRateDelay(header, fr.evidence(), text, now); ok {
-		delay = max(250*time.Millisecond, advertised)
+		if rest.strikes > 0 {
+			// A short or stale Retry-After/X-RateLimit-Reset on repeated 429s
+			// without an intervening success must not defeat strike backoff.
+			delay = max(delay, advertised)
+		} else {
+			delay = max(250*time.Millisecond, advertised)
+		}
 	} else {
 		delay = max(delay, upstreamerror.RateLimitWindow(text))
 		// Independent callers should not all retry at the same instant.
