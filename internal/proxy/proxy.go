@@ -3167,7 +3167,7 @@ func (p *Proxy) serveModel(w http.ResponseWriter, r *http.Request, typ string, e
 					upstreamRequest.URL.RawQuery = query.Encode()
 				}
 				if fallback {
-					upstreamRequest = upstreamRequest.WithContext(context.WithValue(upstreamRequest.Context(), responseStartDeadlineKey{}, vision.deadline))
+					upstreamRequest = upstreamRequest.WithContext(context.WithValue(upstreamRequest.Context(), responseStartDeadlineKey{}, vision.fallbackDeadline()))
 				}
 				if len(routes) > 1 || !strings.EqualFold(upstreamModel, model) {
 					p.trace(r, "model_alias.attempt", map[string]any{

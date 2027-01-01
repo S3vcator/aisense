@@ -214,32 +214,43 @@ type visionRoute struct {
 	noted    bool            // the strip decision was logged
 }
 
-// planVision puts the vision fallbacks of every declared text-only model ahead
-// of it. Fallbacks the client key may not use are left out.
+// planVision orders a multi-model attempt list so every vision-capable model is
+// tried with the original images before any declared text-only model strips
+// them. Vision fallbacks for declared text-only models run after native vision
+// models and before the text-only models; fallbacks the client key may not use
+// are left out.
 func planVision(body []byte, attempts []string, models config.ModelsCfg, key *config.APIKey) ([]string, *visionRoute) {
 	stripped, n := stripImages(body)
 	if n == 0 {
 		return attempts, nil
 	}
-	v := &visionRoute{images: n, bytes: len(body), stripped: stripped, fallback: map[string]bool{}, deadline: time.Now().Add(visionFallbackBudget)}
+	v := &visionRoute{images: n, bytes: len(body), stripped: stripped, fallback: map[string]bool{}}
 	seen := make(map[string]bool, len(attempts))
 	for _, attempt := range attempts {
 		seen[attempt] = true
 	}
-	out := make([]string, 0, len(attempts))
+	visionCapable := make([]string, 0, len(attempts))
+	fallbacks := make([]string, 0)
+	textOnlyModels := make([]string, 0)
 	for _, attempt := range attempts {
-		if fallbacks, textOnly := models.VisionFallbacksFor(attempt); textOnly {
-			for _, fallback := range fallbacks {
+		if fbs, textOnly := models.VisionFallbacksFor(attempt); textOnly {
+			for _, fallback := range fbs {
 				if seen[fallback] || !allowedModel(key, fallback) {
 					continue
 				}
 				seen[fallback] = true
 				v.fallback[fallback] = true
-				out = append(out, fallback)
+				fallbacks = append(fallbacks, fallback)
 			}
+			textOnlyModels = append(textOnlyModels, attempt)
+			continue
 		}
-		out = append(out, attempt)
+		visionCapable = append(visionCapable, attempt)
 	}
+	out := make([]string, 0, len(visionCapable)+len(fallbacks)+len(textOnlyModels))
+	out = append(out, visionCapable...)
+	out = append(out, fallbacks...)
+	out = append(out, textOnlyModels...)
 	return out, v
 }
 
@@ -257,8 +268,21 @@ func (v *visionRoute) fallbacks(attempts []string) []string {
 	return out
 }
 
+// fallbackDeadline starts the vision-fallback clock on the first fallback
+// attempt so slow native vision models earlier in a tier/combo cannot exhaust
+// the fallback budget before any fallback is tried.
+func (v *visionRoute) fallbackDeadline() time.Time {
+	if v == nil {
+		return time.Time{}
+	}
+	if v.deadline.IsZero() {
+		v.deadline = time.Now().Add(visionFallbackBudget)
+	}
+	return v.deadline
+}
+
 func (v *visionRoute) expired() bool {
-	return v != nil && time.Now().After(v.deadline)
+	return v != nil && !v.deadline.IsZero() && time.Now().After(v.deadline)
 }
 
 // active leaves out the fallbacks that can no longer be tried, so the router
