@@ -139,6 +139,7 @@ type upstreamKeyPoolState struct {
 	identity          string // exact endpoint plus authentication context
 	cursor            uint64
 	cooldown          map[string]time.Time
+	cooldownStrikes   map[string]int
 	models            map[modelCredential]time.Time
 	rateLimits        map[modelCredential]rateLimitRest
 	rateOverflowUntil time.Time
@@ -2222,6 +2223,14 @@ func (p *Proxy) markUpstreamKeyFailure(up *config.Upstream, key string, status i
 	if state == nil || state.identity != keyPoolIdentity(up) {
 		state = &upstreamKeyPoolState{identity: keyPoolIdentity(up), cooldown: map[string]time.Time{}}
 		p.upstreamKeys[up.ID] = state
+	}
+	if status != http.StatusTooManyRequests {
+		if state.cooldownStrikes == nil {
+			state.cooldownStrikes = map[string]int{}
+		}
+		strikes := state.cooldownStrikes[key]
+		duration = max(duration, min(time.Hour, (5*time.Minute)<<min(strikes, 4)))
+		state.cooldownStrikes[key] = min(strikes+1, 4)
 	}
 	until := time.Now().Add(duration)
 	if until.After(state.cooldown[key]) {

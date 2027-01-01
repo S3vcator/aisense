@@ -172,6 +172,7 @@ func (p *Proxy) clearCredentialRateLimit(up *config.Upstream, key, model string,
 	p.upstreamKeyMu.Lock()
 	defer p.upstreamKeyMu.Unlock()
 	if state := p.upstreamKeys[up.ID]; state != nil && state.identity == keyPoolIdentity(up) {
+		delete(state.cooldownStrikes, key)
 		for _, identity := range []modelCredential{rateModelKey(model, key), rateModelKey("", key)} {
 			if !state.rateLimits[identity].observedAt.After(started) {
 				rest := state.rateLimits[identity]
