@@ -1614,7 +1614,33 @@ func (p *Proxy) responseStartTimeout(req *http.Request) (time.Duration, error) {
 		}
 		timeout = min(timeout, left)
 	}
+	if deadline, ok := req.Context().Value(requestStartDeadlineKey{}).(time.Time); ok && exactRequestedModel(req) == "" && p.hasMultipleEnabledUpstreams() {
+		left := time.Until(deadline)
+		if left >= 20*time.Second && timeout >= left {
+			// Reserve failover headroom so a single silent/hung upstream cannot
+			// consume 100% of the whole-request startup budget and race
+			// errRequestStartTimeout ahead of errResponseStartTimeout (which
+			// would starve fallback routes and skip key-timeout penalties).
+			timeout = min(timeout, (left*2)/3)
+		}
+	}
 	return timeout, nil
+}
+
+func (p *Proxy) hasMultipleEnabledUpstreams() bool {
+	if p == nil || p.Cfg == nil {
+		return false
+	}
+	enabled := 0
+	for _, up := range p.Cfg.Get().Upstreams {
+		if up != nil && up.Enabled {
+			enabled++
+			if enabled >= 2 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type responseStartGuardKey struct{}

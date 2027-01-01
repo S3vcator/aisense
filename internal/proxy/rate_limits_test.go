@@ -239,3 +239,38 @@ func TestTierRateLimitOnOneModelDoesNotDemoteAnotherModelOnSameProvider(t *testi
 		t.Fatalf("model-local throttling demoted an unrelated ready route: status=%d working=%d fallback=%d", res.Code, working.Load(), fallback.Load())
 	}
 }
+
+func TestRepeatedRateLimitsDoNotShrinkBackoffToShortAdvertisedDelay(t *testing.T) {
+	up := &config.Upstream{ID: "rate", BaseURL: "https://provider.invalid", Enabled: true, AuthMode: "swap", APIKeys: []string{"key"}, Models: []string{"m"}}
+	p := protocolGateway(t, up)
+
+	// First 429 honors a short provider-advertised Retry-After.
+	p.markCredentialFailure(up, "key", "m", rateFailure(429, `{"error":{"message":"Provider busy, retry later"}}`, "5"))
+	first := time.Until(p.nextCredentialReady(up, "m"))
+	if first < 4*time.Second || first > 6*time.Second {
+		t.Fatalf("first strike should honor short Retry-After (~5s), got %s", first)
+	}
+
+	// Simulate the short pause expiring, then another 429 arriving with a short
+	// Retry-After again (no intervening success): strike backoff (30s, then 60s)
+	// must apply rather than hammering every 5s indefinitely.
+	p.upstreamKeyMu.Lock()
+	state := p.upstreamKeys[up.ID]
+	rest := state.rateLimits[rateModelKey("m", "key")]
+	rest.until = time.Now().Add(-time.Second)
+	state.rateLimits[rateModelKey("m", "key")] = rest
+	p.upstreamKeyMu.Unlock()
+
+	p.markCredentialFailure(up, "key", "m", rateFailure(429, `{"error":{"message":"Provider busy, retry later"}}`, "5"))
+	second := time.Until(p.nextCredentialReady(up, "m"))
+	if second < 29*time.Second || second > 32*time.Second {
+		t.Fatalf("second consecutive 429 should back off to >=30s despite short Retry-After, got %s", second)
+	}
+
+	// A larger advertised delay on a repeated strike is still respected.
+	p.markCredentialFailure(up, "key", "m", rateFailure(429, `{"error":{"message":"Provider busy, retry later"}}`, "90"))
+	third := time.Until(p.nextCredentialReady(up, "m"))
+	if third < 89*time.Second || third > 92*time.Second {
+		t.Fatalf("larger Retry-After on repeated strike should still be honored (~90s), got %s", third)
+	}
+}
