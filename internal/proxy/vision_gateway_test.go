@@ -373,3 +373,39 @@ func TestRequestWithoutImagesIsUntouched(t *testing.T) {
 		t.Fatalf("the body changed: %v", got)
 	}
 }
+
+// A slow failing native vision model earlier in a combo must not exhaust the
+// vision fallback budget or cause a middle text-only model to strip images
+// before later vision-capable models and vision fallbacks get their turn.
+func TestMultiModelImageTurnTriesAllVisionModelsAndFreshFallbackBudgetBeforeStripping(t *testing.T) {
+	budget, floor := visionFallbackBudget, visionAttemptFloor
+	visionFallbackBudget, visionAttemptFloor = 250*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { visionFallbackBudget, visionAttemptFloor = budget, floor })
+
+	slowFail := recordUpstream(t, func(w http.ResponseWriter, _ *http.Request, _ string) {
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_, _ = io.WriteString(w, `{"error":{"message":"upstream timeout"}}`)
+	})
+	fallbackVision := recordUpstream(t, answerJSON(200, okCompletion))
+	textOnly := recordUpstream(t, answerJSON(200, okCompletion))
+
+	p, _ := newTestGateway(t, func(c *config.Config) {
+		c.Combos = []*config.ModelCombo{{Name: "combo-v", Models: []string{"gemini-4-neon", "glm-5.3"}}}
+		c.Upstreams = []*config.Upstream{
+			upstreamFor("slow", slowFail, "gemini-4-neon", 1),
+			upstreamFor("fallback", fallbackVision, "glm-5v-turbo", 2),
+			upstreamFor("text", textOnly, "glm-5.3", 3),
+		}
+	})
+	res := askWithImage(p, "combo-v", false)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", res.Code, res.Body.String())
+	}
+	if len(slowFail.seen()) != 1 || len(fallbackVision.seen()) != 1 || len(textOnly.seen()) != 0 {
+		t.Fatalf("slow=%d fallback=%d text=%d", len(slowFail.seen()), len(fallbackVision.seen()), len(textOnly.seen()))
+	}
+	if !strings.Contains(fallbackVision.seen()[0], "image_url") {
+		t.Fatalf("fallback vision model lost the image: %v", fallbackVision.seen())
+	}
+}
