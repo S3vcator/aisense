@@ -205,13 +205,15 @@ func visionRejection(request, evidence []byte) bool {
 // visionRoute is the image state of one request. One goroutine owns it, and a
 // nil route (a request without images) answers every question with "no".
 type visionRoute struct {
-	images   int
-	bytes    int
-	stripped []byte          // the request with every image replaced by a note
-	fallback map[string]bool // models tried only because they read images
-	deadline time.Time
-	dead     map[string]bool // upstream|model pairs that refused this request
-	noted    bool            // the strip decision was logged
+	images          int
+	bytes           int
+	stripped        []byte          // the request with every image replaced by a note
+	fallback        map[string]bool // models tried only because they read images
+	textOnly        map[string]bool // declared text-only models deferred until vision routes fail
+	hasNativeVision bool            // true when at least one non-fallback model can read images
+	deadline        time.Time
+	dead            map[string]bool // upstream|model pairs that refused this request
+	noted           bool            // the strip decision was logged
 }
 
 // planVision orders a multi-model attempt list so every vision-capable model is
@@ -224,7 +226,13 @@ func planVision(body []byte, attempts []string, models config.ModelsCfg, key *co
 	if n == 0 {
 		return attempts, nil
 	}
-	v := &visionRoute{images: n, bytes: len(body), stripped: stripped, fallback: map[string]bool{}}
+	v := &visionRoute{
+		images:   n,
+		bytes:    len(body),
+		stripped: stripped,
+		fallback: map[string]bool{},
+		textOnly: map[string]bool{},
+	}
 	seen := make(map[string]bool, len(attempts))
 	for _, attempt := range attempts {
 		seen[attempt] = true
@@ -234,6 +242,7 @@ func planVision(body []byte, attempts []string, models config.ModelsCfg, key *co
 	textOnlyModels := make([]string, 0)
 	for _, attempt := range attempts {
 		if fbs, textOnly := models.VisionFallbacksFor(attempt); textOnly {
+			v.textOnly[attempt] = true
 			for _, fallback := range fbs {
 				if seen[fallback] || !allowedModel(key, fallback) {
 					continue
@@ -247,6 +256,7 @@ func planVision(body []byte, attempts []string, models config.ModelsCfg, key *co
 		}
 		visionCapable = append(visionCapable, attempt)
 	}
+	v.hasNativeVision = len(visionCapable) > 0
 	out := make([]string, 0, len(visionCapable)+len(fallbacks)+len(textOnlyModels))
 	out = append(out, visionCapable...)
 	out = append(out, fallbacks...)
@@ -256,6 +266,26 @@ func planVision(body []byte, attempts []string, models config.ModelsCfg, key *co
 
 func (v *visionRoute) isFallback(model string) bool {
 	return v != nil && v.fallback[model]
+}
+
+func (v *visionRoute) isTextOnly(model string) bool {
+	return v != nil && v.textOnly[model]
+}
+
+// tierCacheCandidates leaves declared text-only models out of a tier's cached
+// fast path so a warm text-only route cannot strip images before uncached
+// vision-capable models and vision fallbacks get their turn in phase two.
+func (v *visionRoute) tierCacheCandidates(attempts []string) []string {
+	if v == nil || len(v.textOnly) == 0 {
+		return attempts
+	}
+	out := make([]string, 0, len(attempts))
+	for _, attempt := range attempts {
+		if !v.textOnly[attempt] {
+			out = append(out, attempt)
+		}
+	}
+	return out
 }
 
 func (v *visionRoute) fallbacks(attempts []string) []string {

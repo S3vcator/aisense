@@ -2807,7 +2807,9 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, typ string, errFn 
 	}
 	if vision != nil {
 		summary.images, summary.bytes = vision.images, vision.bytes
-		summary.logVisionPlan(model, vision.fallbacks(attempts))
+		if !vision.hasNativeVision {
+			summary.logVisionPlan(model, vision.fallbacks(attempts))
+		}
 	} else if !exact && mayHaveImages(body) {
 		if paths := imagePaths(body); len(paths) > 0 {
 			summary.logUnrecognisedImages(model, paths)
@@ -2825,7 +2827,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, typ string, errFn 
 	rateLimited := map[string]bool{}
 	phases := []tierSearchPhase{{}}
 	if tierExpanded {
-		known := p.tierCachedRoutes(typ, attempts, key, body)
+		known := p.tierCachedRoutes(typ, vision.tierCacheCandidates(attempts), key, body)
 		phases = []tierSearchPhase{{routes: known}}
 		if len(known) > 0 {
 			phases = append([]tierSearchPhase{{cached: true, routes: known}}, phases...)
@@ -2845,6 +2847,9 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, typ string, errFn 
 			for _, attempt := range attempts {
 				if r.Context().Err() != nil {
 					return
+				}
+				if phase.cached && vision.isTextOnly(attempt) {
+					continue
 				}
 				modelRequest := request
 				if (tierExpanded || automaticFallbackExpanded) && !vplan.ownsAttempt(attempt) {
