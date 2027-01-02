@@ -118,6 +118,43 @@ func TestOrderUsesPriorityBeforeInFlight(t *testing.T) {
 	}
 }
 
+func TestPenalizeEscalatesToGlobalAcrossMultipleTimedOutModelsAndResetsOnSuccess(t *testing.T) {
+	m := New()
+	now := time.Unix(1000, 0)
+	m.now = func() time.Time { return now }
+	hung := testUp("hung", 1)
+	healthy := testUp("healthy", 10)
+	m.MarkSuccess(hung, "model-c")
+	m.MarkSuccess(healthy, "model-c")
+
+	// First model timeout stays model-scoped: model-c on hung still wins by priority.
+	m.Penalize(hung, "model-a", "response start timeout")
+	if got := m.FailureRank(hung, "model-c"); got != 0 {
+		t.Fatalf("single model timeout should not globally demote unrelated model: rank=%d", got)
+	}
+	if got := m.Order([]*config.Upstream{hung, healthy}, "model-c")[0].ID; got != "hung" {
+		t.Fatalf("unrelated model demoted after single model timeout: first=%q", got)
+	}
+
+	// Second distinct model timeout while model-a is still cooling escalates globally.
+	m.Penalize(hung, "model-b", "response start timeout")
+	if got := m.FailureRank(hung, "model-c"); got != 2 {
+		t.Fatalf("expected global rank=2 for third model on hung host, got %d", got)
+	}
+	if got := m.Order([]*config.Upstream{hung, healthy}, "model-c")[0].ID; got != "healthy" {
+		t.Fatalf("hung host should rank behind healthy for unrelated model-c, got %q", got)
+	}
+
+	// Any success clears global escalation and strike counter immediately.
+	m.MarkSuccess(hung, "model-c")
+	if got := m.FailureRank(hung, "model-c"); got != 0 {
+		t.Fatalf("expected rank=0 after recovery, got %d", got)
+	}
+	if got := m.Order([]*config.Upstream{hung, healthy}, "model-c")[0].ID; got != "hung" {
+		t.Fatalf("recovered host should resume priority ordering, got %q", got)
+	}
+}
+
 func TestOrderPrefersExplicitCatalogOverWildcardAtSameRankAndPriority(t *testing.T) {
 	m := New()
 	wildcard := testUp("a-wildcard", 10)

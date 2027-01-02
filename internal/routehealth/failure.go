@@ -19,6 +19,7 @@ func (m *Manager) Reset(up *config.Upstream) {
 	defer m.mu.Unlock()
 	if e := m.entries[identity(up)]; e != nil {
 		e.Global = failure{}
+		e.GlobalPenalties = 0
 		e.Models = map[string]failure{}
 		e.Strikes = nil
 		e.LastError = ""
@@ -65,6 +66,28 @@ func (m *Manager) Penalize(up *config.Upstream, model, message string) time.Dura
 		f.Until = current.Until
 	}
 	e.Models[family] = f
+	// A single slow model stays isolated to its family, but when two or more
+	// distinct model families on the same endpoint time out concurrently
+	// without any intervening success, escalate to an endpoint-wide cooldown
+	// so every other model on the hung host stops burning startup budgets.
+	otherActive := active(e.Global, now)
+	if !otherActive {
+		for other, mf := range e.Models {
+			if other != family && active(mf, now) {
+				otherActive = true
+				break
+			}
+		}
+	}
+	if otherActive {
+		globalRest := min(penaltyBase<<min(e.GlobalPenalties, 4), penaltyMax)
+		e.GlobalPenalties = min(e.GlobalPenalties+1, 5)
+		gf := failure{Until: now.Add(globalRest), Error: safeError(message)}
+		if e.Global.Until.After(gf.Until) {
+			gf.Until = e.Global.Until
+		}
+		e.Global = gf
+	}
 	e.LastFailure = now
 	e.NeedsRevalidation = true
 	e.LastError = f.Error

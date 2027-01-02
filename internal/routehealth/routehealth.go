@@ -36,8 +36,9 @@ type entry struct {
 	Models            map[string]failure
 	AuthIdentity      string
 
-	Strikes      map[string]int      // penalties in a row, by model family
-	Latency      map[string]*latency // useful startup time per exact upstream model
+	Strikes         map[string]int      // penalties in a row, by model family
+	GlobalPenalties int                 // multi-model slow-start escalations in a row
+	Latency         map[string]*latency // useful startup time per exact upstream model
 	Performance  map[string]config.ModelPerformance
 	KeyResponses config.KeyResponseModels
 }
@@ -298,6 +299,7 @@ func (m *Manager) MarkSuccess(up *config.Upstream, model string) {
 	e.LastSuccess = now
 	e.NeedsRevalidation = false
 	e.Global = failure{}
+	e.GlobalPenalties = 0
 	delete(e.Models, family)
 	delete(e.Strikes, family)
 	if len(e.Models) == 0 {
